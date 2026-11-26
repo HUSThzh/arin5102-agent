@@ -43,10 +43,10 @@ def test_student_readme_documents_dependency_lock_constraints():
     assert "src/course_agent/student_tools/" in readme
     assert "public_runner/" in readme
     assert "baseline_agent.py" not in readme
-    assert "only `student_agent.py` and files you add under" in readme
+    assert "Runtime changes are confined to `student_agent.py` and `student_tools/`" in readme
 
 
-def test_student_readme_documents_student_agent_template_contract():
+def test_student_readme_documents_agent_interface_contract():
     readme = (COURSE_ROOT / "student_release" / "README.md").read_text()
 
     assert "Keep the class name" in readme
@@ -57,8 +57,7 @@ def test_student_readme_documents_student_agent_template_contract():
     assert "solve_deepplanning(self, request)" in readme
     assert "public runner imports `course_agent.student_agent.StudentAgent`" in readme
     assert "tool_call" in readme and "tool_calls" in readme and "final" in readme
-    assert "##### LOCKED COURSE INTERFACE" in readme
-    assert "##### STUDENT-DESIGNED BENCHMARK LOGIC" in readme
+    assert "`respond` validates each response before returning it to the runner" in readme
 
 
 def test_student_readme_explains_local_smoke_scope():
@@ -76,12 +75,12 @@ def test_internal_baseline_agent_is_not_student_facing_documentation():
     assert "baseline_agent.py" not in readme
 
 
-def test_student_readme_documents_template_llm_interaction_scope():
+def test_student_readme_documents_implemented_llm_interaction_scope():
     readme = (COURSE_ROOT / "student_release" / "README.md").read_text()
 
-    assert "starter template does not implement benchmark strategy" in readme
+    assert "The completed implementation makes LLM calls in official runs" in readme
     assert "CourseLLMClient" in readme
-    assert "schema-valid placeholder" in readme
+    assert "Offline smoke" in readme and "validate the interface only" in readme
     assert "LLM" in readme and "connection failures" in readme
     assert "runtime/error events" in readme
 
@@ -109,7 +108,7 @@ def test_student_readme_documents_task_config_and_trajectory_contracts():
     assert "Use `--output-root` to write" in readme
     assert "See `../shared/trajectory_schema.md`" in readme
     assert "Automatic resume is triggered when you rerun the same assignment" in readme
-    assert "Students usually do not need a resume flag" in readme
+    assert "An explicit resume flag is usually unnecessary" in readme
 
 
 def test_student_readme_documents_public_runner_usage_and_workers():
@@ -224,7 +223,7 @@ def test_student_readme_documents_tau2_llm_env_preflight():
     assert "Tau2LLMEnvironmentError" in readme
     assert "COURSE_API_KEY" in readme
     assert "api-key" in readme
-    assert "limits=request.limits" in readme
+    assert "The engine passes the request limits" in readme
     assert "For official public runs, set up benchmark environments from the course root" in readme
     assert "bash third_party/setup_tau2_bench.sh" in readme
     assert "bash third_party/setup_deepplanning.sh" in readme

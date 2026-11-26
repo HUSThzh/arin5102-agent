@@ -1,7 +1,7 @@
 [project]
 name = "course-agent-starter"
 version = "0.1.0"
-description = "Course agent project starter using the course local runner"
+description = "Tool-using agent for airline support, filesystem and SQL tasks, and shopping planning"
 requires-python = ">=3.11"
 dependencies = [
     "openai>=2,<3",

@@ -4,22 +4,18 @@ from typing import Any
 
 from course_agent.protocol import AgentRequest, AgentResponse
 from course_agent.runtime import CourseLLMClient
+from course_agent.student_tools.engine import solve
+from course_agent.student_tools.llm_options import EfficientCourseLLMClient
 
 
 class StudentAgent:
-    """Student-editable agent template.
+    """Unified agent with per-context memory and benchmark-specific policies."""
 
-    This file is intentionally a template, not a working benchmark strategy.
-    Build your own MCPMark, tau2 airline, and DeepPlanning logic in the marked
-    student-designed section below.
-    """
-
-    ##### LOCKED COURSE INTERFACE ###########################################
+    ##### AGENT INTERFACE ###########################################
 
     def __init__(self, llm_client: CourseLLMClient | None = None) -> None:
-        # You may add fields here, such as per-context memory, caches, prompts,
-        # or planner state. Keep ``_llm_client`` so tests can inject a fake
-        # client and the course runtime can lazy-load the configured client.
+        # An injected client supports offline tests; otherwise initialization
+        # is deferred until a model call is needed. State is scoped per case.
         self._llm_client = llm_client
         self._state: dict[str, dict[str, Any]] = {}
 
@@ -28,12 +24,11 @@ class StudentAgent:
         """Course-provided synchronous LLM client.
 
         The client applies course timeout, retry, token, and model-call limits.
-        Keep this property available even if your agent wraps it in additional
-        helper methods.
+        The runner and test harness use this property to access the client.
         """
 
         if self._llm_client is None:
-            self._llm_client = CourseLLMClient()
+            self._llm_client = EfficientCourseLLMClient()
         return self._llm_client
 
     def respond(self, request: AgentRequest) -> AgentResponse:
@@ -48,34 +43,11 @@ class StudentAgent:
         response.validate()
         return response
 
-    ##### RESPONSE SCHEMA REQUIREMENTS ######################################
+    # Each solver returns an AgentResponse containing one tool call, a list
+    # of tool calls, or a final answer. Tool names and parameter schemas come
+    # from request.tools; the runner enforces call limits and execution order.
 
-    # Every solver must return exactly one AgentResponse:
-    #
-    # 1. Final answer:
-    #    AgentResponse.final(request.request_id, "your final text")
-    #
-    # 2. Single tool call:
-    #    AgentResponse.tool_call(
-    #        request.request_id,
-    #        "tool_name",
-    #        {"argument_name": "argument_value"},
-    #    )
-    #
-    # 3. Multiple tool calls:
-    #    AgentResponse.tool_calls(
-    #        request.request_id,
-    #        [
-    #            {"tool_name": "read_tool", "tool_arguments": {}},
-    #            {"tool_name": "write_tool", "tool_arguments": {}},
-    #        ],
-    #    )
-    #
-    # Tool names and argument schemas come from ``request.tools``. The runner
-    # enforces per-turn tool limits, mutating-tool limits, read-before-write
-    # ordering, and terminal-tool rules.
-
-    ##### OPTIONAL COURSE HELPERS ###########################################
+    ##### CASE STATE AND TOOL HELPERS #######################################
 
     def _tool_names(self, request: AgentRequest) -> list[str]:
         """Return available tool names from either supported tool schema style."""
@@ -97,10 +69,10 @@ class StudentAgent:
         key = f"{request.benchmark}:{request.context_id}"
         return self._state.setdefault(key, {})
 
-    ##### STUDENT-DESIGNED BENCHMARK LOGIC #################################
+    ##### BENCHMARK SOLVERS #################################
 
     def solve_mcpmark(self, request: AgentRequest) -> AgentResponse:
-        """Design your MCPMark agent here.
+        """Solve filesystem and SQL tasks using the shared bounded agent loop.
 
         Input contract:
         - ``request.text`` contains the task text.
@@ -109,32 +81,25 @@ class StudentAgent:
         - ``request.tools`` contains the available MCP tools for this turn.
 
         Output contract:
-        - Return a valid ``AgentResponse`` following the schema section above.
+        - Returns a validated ``AgentResponse`` for the runner.
         """
 
-        return self._placeholder_final(request, "TODO: implement MCPMark strategy.")
+        return solve(self, request)
 
     def solve_tau2_airline(self, request: AgentRequest) -> AgentResponse:
-        """Design your tau2 airline customer-service agent here.
+        """Apply airline policy while maintaining the customer conversation.
 
-        To speak to the simulated user, call the provided ``respond_to_user``
-        tool when it is present in ``request.tools``.
+        Customer-facing messages use the ``respond_to_user`` tool supplied
+        by the environment.
         """
 
-        return self._placeholder_final(request, "TODO: implement tau2 airline strategy.")
+        return solve(self, request)
 
     def solve_deepplanning(self, request: AgentRequest) -> AgentResponse:
-        """Design your DeepPlanning Shopping agent here.
+        """Optimize and verify a shopping cart against the supplied constraints.
 
         Official tasks expose shopping tools. The simplified smoke backend may
         expose ``submit_plan`` only to validate the JSONL protocol.
         """
 
-        return self._placeholder_final(request, "TODO: implement DeepPlanning strategy.")
-
-    ##### ADD YOUR OWN HELPERS BELOW ########################################
-
-    def _placeholder_final(self, request: AgentRequest, message: str) -> AgentResponse:
-        """Schema-valid placeholder so smoke tests can load the template."""
-
-        return AgentResponse.final(request.request_id, message)
+        return solve(self, request)

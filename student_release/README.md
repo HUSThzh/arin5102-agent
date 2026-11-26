@@ -1,83 +1,105 @@
-# Course Agent Project Student Release
+# ARIN5102 Agentic AI Project
 
-This package is the student-facing starter for the course agent project.
+This project implements a tool-using agent for three environments: airline
+customer service, filesystem and PostgreSQL operations, and shopping planning.
+It is built on the [course repository](https://github.com/meizi-l/2026-Fall-Agent-Course-Project).
+The course runner, benchmark adapters, and protocol are retained; the task-solving
+logic is implemented in `StudentAgent` and `student_tools/`.
 
-The release has been tested on a macOS MacBook during development. Students may
-use other machines, but official benchmark runs require benchmark environments
-that match the paths, data layout, and environment variables expected by the
-locked `public_runner` and `course_agent` interface.
+The project was developed and tested on a macOS MacBook with Python 3.11.
+To run it on another machine, install the locked Python dependencies and the
+benchmark environments described below. Official runs also need an HKUST GenAI
+API key and, for PostgreSQL tasks, a running database service. The agent itself
+does not require a GPU or a local model.
 
-## What You Build
+## Implementation
 
-Implement `StudentAgent` in `src/course_agent/student_agent.py`. The runner
-calls your agent once per step with the current observation, available tools,
-and limits.
+The public runner imports `course_agent.student_agent.StudentAgent` and calls it
+once per step with an observation, available tools, and execution limits. The
+agent keeps separate conversation state for each `context_id`, asks the model
+for an action, validates the proposed tool calls, and returns them to the runner.
+The next observation provides the results of those actions.
 
-For official tau2 Airline, every request includes the full benchmark rules in
-`request.observation["domain_policy"]`, alongside the current user message or
-tool result. Include these rules in your LLM context and maintain conversation
-state across turns using `context_id`. The runner supplies observations and
-rules; your agent decides how to use them.
+The implementation is split across these files:
 
-For official DeepPlanning Shopping, `request.observation["domain_policy"]`
-contains the level-specific optimization objective. Include it in your LLM
-context alongside the original `request.observation["query"]`. Agents that
-build their LLM context from `query` alone must also read `domain_policy` to
-receive this objective.
+| File | Purpose |
+| --- | --- |
+| `src/course_agent/student_agent.py` | Dispatches requests to the three benchmark solvers and stores case state. |
+| `src/course_agent/student_tools/engine.py` | Manages history, context and time budgets, validates tool arguments, and dispatches calls within the per-turn limits. |
+| `src/course_agent/student_tools/prompts.py` | Defines the filesystem/SQL, airline, and shopping strategies. |
+| `src/course_agent/student_tools/llm_options.py` | Sets reasoning effort while retaining the course client's authentication, limits, and usage logging. |
 
-The starter template is separated into sections such as
-`##### LOCKED COURSE INTERFACE`, `##### RESPONSE SCHEMA REQUIREMENTS`,
-`##### OPTIONAL COURSE HELPERS`, `##### STUDENT-DESIGNED BENCHMARK LOGIC`, and
-`##### ADD YOUR OWN HELPERS`. Keep the class name `StudentAgent`, `respond`,
-`llm_client`, and the three solver method signatures:
+The airline solver retains `request.observation["domain_policy"]` and the
+customer's conversation across turns. The MCP solver inspects the supplied
+filesystem or database before making changes. The shopping solver combines the
+original `request.observation["query"]`, the level-specific `domain_policy`, and
+the shopper's profile, and requires a successful cart read before finishing.
+
+Concrete tool calls can be queued across turns when their arguments are already
+known. A tool error or an intervening customer message cancels that queue so the
+model can reconsider the plan. Only dispatched actions are recorded as actions
+in the agent's history.
+
+All agent model calls use HKUST `gpt-5-mini` through `CourseLLMClient`.
+Reasoning effort is `low` for airline and MCP tasks and `medium` for shopping.
+The implementation adds no Python dependencies to the original package.
+
+## Interface compatibility
+
+Keep the class name `StudentAgent`, `respond`, `llm_client`, and these solver
+signatures when extending the implementation:
 
 - `solve_mcpmark(self, request)`
 - `solve_tau2_airline(self, request)`
 - `solve_deepplanning(self, request)`
 
-You may replace the solver bodies, add state in `__init__`, add helper methods,
-and add helper modules under `src/course_agent/student_tools/`. Return only the
-course response schema from `course_agent.protocol.AgentResponse`: `tool_call`,
-`tool_calls`, or `final`.
+Responses use `course_agent.protocol.AgentResponse`: `tool_call`, `tool_calls`,
+or `final`. `respond` validates each response before returning it to the runner.
 
-The starter template does not implement benchmark strategy. It returns
-schema-valid placeholder responses so smoke tests can load the course JSONL
-interface. Your submitted behavior should live in `student_agent.py` and any
-helpers you add. The public runner imports `course_agent.student_agent.StudentAgent`.
+Runtime changes are confined to `student_agent.py` and `student_tools/`.
+`cli.py`, `public_runner/`, protocol/runtime files, and benchmark setup code
+retain the course implementations. Dependency declarations remain in
+`pyproject.toml` and `uv.lock`.
 
-You may edit:
+## Public evaluation
 
-- `src/course_agent/student_agent.py`
-- `src/course_agent/student_tools/`, if you add helper code for your agent
-- `pyproject.toml` and `uv.lock`, if you need extra Python dependencies
+The final configuration was evaluated on all 40 public cases on 26 November 2026.
+Each case counts as completed only when it receives full binary credit.
 
-Do not modify `cli.py`, `public_runner/`, `public_runner/envs/`, protocol/runtime files
-under `src/course_agent/`, or benchmark setup code. Staff grading uses the
-locked course runner and hidden task configs to call your submitted agent.
-Under `src/course_agent/`, only `student_agent.py` and files you add under
-`student_tools/` are intended for student changes.
+| Benchmark | Completed | Public cases |
+| --- | ---: | ---: |
+| MCPMark | 5 | 16 |
+| tau2 Airline | 9 | 12 |
+| DeepPlanning Shopping | 5 | 12 |
+
+The total is 19/40, corresponding to 70.46 under the course's baseline-adjusted
+formula. These are public development results, not hidden-test grades. The
+results include failures; they are not a selection of the best attempt for each
+case. Complex file/SQL requirements and shopping price/coupon optimization
+remain limitations.
+
+The completed implementation makes LLM calls in official runs. Offline smoke
+checks validate the interface only and do not demonstrate task completion.
 
 ## Install
 
-Install `uv` first; the course release uses `uv.lock` so student and staff
-machines resolve the same student-side dependencies.
+Install `uv` first. `uv.lock` fixes the package dependencies so the same
+versions can be installed on another machine.
 
 ```bash
 uv --version
 uv sync --locked
 ```
 
-The tested student runtime uses Python `3.11` from `course_project/.python-version`.
+The runtime uses Python `3.11`, as specified by `.python-version`.
 When experimenting, use either `uv run --locked ...` or the created
 `.venv/bin/python` directly.
 
-If you add packages, update both `pyproject.toml` and `uv.lock` before
-submitting. Staff grading installs from your submitted lock file, so dependencies
-must be practical on the grading server. Prefer pure-Python or prebuilt wheels
-for Linux x86_64 and macOS. Avoid dependencies that compile native extensions
-during grading, require system package installs, download large model weights,
-need GPUs, or contact external services at install time. If `uv sync --locked`
-is slow, fragile, or host-specific on a clean machine, it is risky for grading.
+When adding a dependency, update both `pyproject.toml` and `uv.lock`. The package
+uses pure-Python or prebuilt wheels compatible with Linux x86_64 and macOS. The
+submission dependency policy excludes packages that compile native extensions
+at installation, require GPUs or large model weights, or depend on install-time
+external services.
 `build_submission.py` checks this policy before writing `submission.zip`: it
 requires `uv.lock` to match `pyproject.toml`, rejects git/url/path dependencies,
 rejects source-only packages without wheels, rejects any locked artifact over
@@ -85,6 +107,8 @@ rejects source-only packages without wheels, rejects any locked artifact over
 300 MB.
 
 ## Experiment Setup
+
+For a complete airline example, see [Running airline cases](docs/run_tau2_official.md).
 
 For real LLM-backed runs, copy and edit the local environment file:
 
@@ -106,23 +130,22 @@ source env.student.local.sh
 
 Do not submit `env.student.local.sh`. Final grading uses staff/course-owned
 credentials injected by grading workers for HKUST GenAI;
-student-submitted local env files are ignored during final grading. For local
+local env files are ignored during final grading. For local
 experiments, configure your own HKUST API key and endpoint according to:
 
 - [HKUST API Developer Portal](https://hkust.developer.azure-api.net/)
 - [HKUST GenAI API Service](https://itso.hkust.edu.hk/services/it-infrastructure/hkust-genai-api-service)
 
-The starter includes `course_agent.runtime.CourseLLMClient`, a synchronous
+The project uses `course_agent.runtime.CourseLLMClient`, a synchronous
 OpenAI SDK wrapper. The environment template supplies
 `OPENAI_BASE_URL=https://hkust.azure-api.net/hkust-genai/v1` and
 `COURSE_LLM_MODEL=gpt-5-mini`; keep these course defaults. The client uses
 `OpenAI` chat completions and sends the required `api-key` header automatically.
-Azure deployment and API-version variables are no longer used. The starter
-template itself does not implement benchmark strategy or make
-LLM calls by default; after you design your agent, real LLM connection failures
+Azure deployment and API-version variables are not used. LLM connection failures
 are recorded as runtime/error events.
 
-Pass `limits=request.limits` to every `self.llm_client.chat(...)` call. The runner
+The engine passes the request limits to every `self.llm_client.chat(...)` call,
+tightening the timeout as the case deadline approaches. The runner
 loads global and benchmark limits from the selected task JSON and sends them in
 each request. These override the client's fallback values: 300 seconds, 64,000
 estimated input tokens, 4,096 output tokens, and two total attempts. SDK retries
@@ -188,7 +211,7 @@ or Podman notes, and benchmark-side readiness checks.
 uv run --locked python smoke_local.py
 ```
 
-This checks that `course_agent.agent_process` can load your `StudentAgent`,
+This checks that `course_agent.agent_process` can load `StudentAgent`,
 handle the course JSONL protocol, return valid responses for the three benchmark
 names, and read `task_configs/public_cases.json`. It does not require an API key
 and does not check official benchmark environments. To validate tau2,
@@ -202,7 +225,7 @@ every benchmark; entries under `limits.benchmarks.<benchmark>` override or add
 benchmark-specific limits. Staff hidden configs use the same schema as
 `task_configs/public_cases.json`.
 
-Current public defaults:
+Public configuration defaults:
 
 | Limit | Default | Implemented by | Meaning |
 | --- | ---: | --- | --- |
@@ -222,7 +245,7 @@ oversized input or exhausted `max_model_calls` fail immediately. `calls_made`
 counts actual SDK attempts, so one logical response may consume two calls when
 the first attempt fails and the retry succeeds.
 
-When your agent calls the provided `CourseLLMClient`, the runner records LLM
+When the agent calls `CourseLLMClient`, the runner records LLM
 usage events from the API response: API call count, successful/failed call
 count, prompt tokens, completion tokens, total tokens, and estimated input
 tokens. These fields are aggregated into `case_results.jsonl`,
@@ -238,7 +261,7 @@ not a complete billing record.
 
 ## Tool Call Limits
 
-Your agent may return either one `tool_call`, multiple `tool_calls`, or a `final` answer. Multiple tool calls are executed sequentially, not in parallel. The runner validates the order you return; it does not reorder calls for you. The next request's `observation["tool_results"]` contains one indexed result per attempted tool call, including errors and skipped calls.
+The agent returns either one `tool_call`, multiple `tool_calls`, or a `final` answer. Multiple tool calls are executed sequentially, not in parallel. The runner validates the order you return; it does not reorder calls for you. The next request's `observation["tool_results"]` contains one indexed result per attempted tool call, including errors and skipped calls.
 
 Single-turn tool-call limits for the public assignment are:
 
@@ -248,12 +271,11 @@ Single-turn tool-call limits for the public assignment are:
 | `tau2_airline` | 3 | 1 |
 | `deepplanning` | 5 | 3 |
 
-If a trajectory records `ToolCallLimitExceeded`, the student agent returned too
+If a trajectory records `ToolCallLimitExceeded`, the agent returned too
 many tool calls in one turn. This is classified as `student_runtime_error`
-because the response violates the course protocol, not because the benchmark
-environment crashed. Fix it in your agent by selecting fewer tools, splitting
-work across later turns after observing tool results, or returning a final
-answer when no further tool use is allowed.
+because the response violates the course protocol. The implementation handles
+these limits by selecting a valid prefix of calls and splitting
+work across later turns after observing tool results.
 
 Read-only tool calls must come before mutating tool calls in the same response. The mutating lists are benchmark-specific: tau2 airline reservation update/cancel/book/send tools plus `respond_to_user`; DeepPlanning cart update tools plus the simplified `submit_plan`; MCPMark uses MCP `readOnlyHint` when present and otherwise classifies common read prefixes such as `read`, `list`, `search`, `query`, `select`, and `get` as read-only. Anything else is treated as mutating.
 
@@ -340,7 +362,7 @@ uv run --locked run-tasks --backend official --output-root /tmp/course-agent-run
 Each batch contains `run_metadata.json`, `case_results.jsonl`,
 `case_analysis.json`, `score_summary.json`, and per-case trajectory JSONL files
 under `cases/`. See `../shared/trajectory_schema.md` for the full artifact
-schema. If your agent uses `CourseLLMClient`, per-case usage sidecars named
+schema. For calls through `CourseLLMClient`, per-case usage sidecars named
 `trajectory_llm_usage.jsonl` or `attempt_<n>_llm_usage.jsonl` may also appear
 under the case directory.
 
@@ -363,7 +385,7 @@ uv run --locked run-tasks --backend official
 Use `official` when you want benchmark-real tools, scoring, trajectories, and
 failure modes. Official runs require the relevant `third_party` benchmark setup;
 tau2 always requires `env.student.local.sh` for its user simulator. MCPMark and
-DeepPlanning also require it when your agent calls the provided LLM client.
+DeepPlanning also require it when the agent calls the LLM client.
 
 `task_configs/public_cases.json` contains 40 public development cases: 16
 MCPMark cases, 12 tau2 Airline cases, and 12 DeepPlanning Shopping cases.
@@ -430,8 +452,8 @@ Each result row records `attempt`, `auto_resumed`, and, for retries,
 `previous_status`. `score_summary.json` is rewritten from the latest result for
 each selected case after all attempts finish.
 
-Students usually do not need a resume flag. Use explicit resume only when you
-want to continue a specific old batch:
+An explicit resume flag is usually unnecessary. To continue a specific old
+batch, use:
 
 ```bash
 uv run --locked run-tasks --resume trajectories/<run_id>
@@ -483,7 +505,7 @@ Default worker policy:
 | `simplified` | `4` | Local deterministic smoke cases are lightweight and isolated. |
 | `official` | `1` | Official environments may use external subprocesses, databases, containers, or benchmark state. |
 
-You may raise `--max-workers` when the selected cases are isolated and your
+Increase `--max-workers` when the selected cases are isolated and the
 machine has enough CPU, memory, API quota, and container/database capacity. Good
 candidates are lightweight simplified runs, or official cases that do not share
 mutable services. Keep `--max-workers 1` for first-time official setup checks
@@ -491,32 +513,33 @@ and debugging. Higher worker counts can make LLM/API throttling, container
 contention, and trajectory diagnosis harder to interpret, even though official
 MCPMark cases are serialized by the runner lock.
 
-## Testing Your Setup and Agent
+## Tests
 
-Before modifying `student_agent.py`, run the provided tests from
-`student_release/`:
+Run the tests from `student_release/`:
 
 ```bash
 uv run --locked pytest -q -rs
 ```
 
-These tests check that the provided course framework and agent template work
-correctly. They do not require API credentials or staff-only files.
+The tests cover the course interfaces and the agent implementation. They do
+not require API credentials or hidden cases. `tests/test_agent_strategy.py`
+covers state isolation, tool-call validation, queued actions, time limits, and
+cart verification.
 
 A small number of tests also check locally installed benchmark environments.
 If a required benchmark environment is not installed, pytest reports that test
 as `skipped` and prints the reason. This does not fail the test suite, but that
 benchmark environment has not been checked on your machine.
 
-After implementing your agent, run:
+For an offline process/interface check, run:
 
 ```bash
 uv run --locked python smoke_local.py
 ```
 
-This checks that your agent starts correctly, handles requests for all three
+This checks that the agent starts correctly, handles requests for all three
 benchmarks, and returns responses in the required format. It does not evaluate
-whether your agent can solve the tasks.
+whether the agent can solve the tasks.
 
 Then run selected public cases to evaluate its task behavior, for example:
 
@@ -531,8 +554,16 @@ environment. See [Experiment Setup](#experiment-setup) and
 
 ## Submission
 
-Create `submission.json` from `submission.example.json`, then edit it with your
-own identity:
+`submission.json` already contains the identity for this project. Build the
+archive with:
+
+```bash
+uv run --locked python build_submission.py --output submission.zip
+```
+
+For a separate submission, initialize a new metadata file and fill in
+`student_id`, `student_name`, and `email` before building. This replaces the
+existing identity file:
 
 ```bash
 cp submission.example.json submission.json
@@ -550,7 +581,7 @@ The required checks are:
 - Dependency policy passes: `uv lock --check`, PyPI-only registry packages,
   no git/url/path dependencies, no source-only packages, no artifact over 50 MB,
   and no estimated dependency download over 300 MB.
-- `smoke_local.py` passes, confirming that your `StudentAgent` starts, handles
+- `smoke_local.py` passes, confirming that `StudentAgent` starts, handles
   requests, and returns responses in the required format.
 - Local test tasks pass and produce trajectory files through the provided
   runner.
@@ -558,6 +589,6 @@ The required checks are:
 Generated trajectories, caches, local env files, internal baseline code, and
 archives are excluded from submissions. Model weights, databases, nested
 archives, and hidden/private files cause the build to fail. The local simplified
-score is only a packaging/interface check; staff grading reruns your submitted
-agent in the official grading environment with staff-owned benchmark setup and
+score is only a packaging/interface check. The course evaluates the packaged
+agent separately using its own benchmark environments, credentials, and hidden
 task configs.

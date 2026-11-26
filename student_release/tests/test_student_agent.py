@@ -71,13 +71,13 @@ def _clear_llm_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-def test_student_agent_template_exposes_locked_solver_contract():
+def test_student_agent_exposes_locked_solver_contract():
     for method_name in ("solve_mcpmark", "solve_tau2_airline", "solve_deepplanning"):
         signature = inspect.signature(getattr(StudentAgent, method_name))
         assert list(signature.parameters) == ["self", "request"]
 
 
-def test_student_agent_template_returns_valid_response_for_each_benchmark():
+def test_student_agent_returns_valid_response_for_each_benchmark():
     agent = StudentAgent(llm_client=FakeLLM(LLMResult(content="ok", tool_calls=[])))
 
     responses = [
@@ -90,18 +90,16 @@ def test_student_agent_template_returns_valid_response_for_each_benchmark():
     assert all(response.request_id for response in responses)
 
 
-def test_student_agent_template_keeps_lazy_llm_client_hook():
+def test_student_agent_keeps_lazy_llm_client_hook():
     llm = FakeLLM(LLMResult(content="ok", tool_calls=[]))
     agent = StudentAgent(llm_client=llm)
 
     assert agent.llm_client is llm
 
 
-def test_student_agent_template_has_clear_release_sections():
+def test_student_agent_has_clear_implementation_sections():
     source = inspect.getsource(StudentAgent)
 
-    assert "##### LOCKED COURSE INTERFACE" in source
-    assert "##### RESPONSE SCHEMA REQUIREMENTS" in source
-    assert "##### OPTIONAL COURSE HELPERS" in source
-    assert "##### STUDENT-DESIGNED BENCHMARK LOGIC" in source
-    assert "##### ADD YOUR OWN HELPERS" in source
+    assert "##### AGENT INTERFACE" in source
+    assert "##### CASE STATE AND TOOL HELPERS" in source
+    assert "##### BENCHMARK SOLVERS" in source

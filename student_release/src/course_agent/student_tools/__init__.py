@@ -1,2 +1,1 @@
-"""Student-owned helper modules live in this package."""
-
+"""Shared execution logic, task strategies, and model request options."""
