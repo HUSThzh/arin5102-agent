@@ -26,6 +26,7 @@ The implementation is split across these files:
 | --- | --- |
 | `src/course_agent/student_agent.py` | Dispatches requests to the three benchmark solvers and stores case state. |
 | `src/course_agent/student_tools/engine.py` | Manages history, context and time budgets, validates tool arguments, and dispatches calls within the per-turn limits. |
+| `src/course_agent/student_tools/review.py` | Bounds completion verification, gates repairs on observed evidence, and requires a readback after repair. |
 | `src/course_agent/student_tools/shopping.py` | Translates shopping requests into constraints, checks the observed catalog, and searches exact price combinations for levels 1 and 2. |
 | `src/course_agent/student_tools/bulk_data.py` | Maps task-supplied tables into bounded native SQL import calls and a count check. |
 | `src/course_agent/student_tools/prompts.py` | Defines the filesystem/SQL, airline, and shopping strategies. |
@@ -45,8 +46,19 @@ to the general tool-using agent. Level 3 uses the general agent for coupon plann
 For task-supplied Markdown tables, the SQL helper preserves cell text and maps all
 rows to the inspected destination schema. It returns ordinary `execute_sql`
 calls in bounded batches followed by a count query. Tool errors cancel the
-remaining batch queue. Other MCP tasks use model decisions and a final completion
-audit; tasks that prohibit Python processing do not use the table helper.
+remaining batch queue, including errors returned as plain operation-status text.
+Tasks that prohibit Python processing do not use the table helper.
+
+Completion review starts with read-only checks and allows at most three model
+calls. A repair phase requires a stated original requirement, an observed
+discrepancy, and a successful read from that review; a subsequent write must be
+read back before completion. These controls limit unnecessary mutations but do
+not prove that the model interpreted every requirement correctly. The SQL read
+check is a workflow guard, not a security boundary for database functions.
+
+Context compaction preserves distinct structured results and pagination metadata.
+If older conversation frames no longer fit, the model receives an explicit notice
+that earlier operations may already have changed the environment.
 
 Concrete tool calls can be queued across turns when their arguments are already
 known. A tool error or an intervening customer message cancels that queue so the
@@ -55,8 +67,9 @@ in the agent's history.
 
 All agent model calls use HKUST `gpt-5-mini` through `CourseLLMClient`.
 Airline and structured shopping extraction use `low` reasoning effort. General
-MCP and shopping decisions start at `medium`, then use `low` after an invalid or
-empty response or when time is short. All calls retain the 4,096-token output cap.
+MCP decisions start at `low`; observed operation errors and completion review
+use `medium` when sufficient time remains. General shopping uses `medium`.
+Invalid or empty responses and short remaining time select `low`. All calls retain the 4,096-token output cap.
 The implementation adds no Python dependencies to the original package.
 
 ## Interface compatibility
@@ -78,8 +91,10 @@ retain the course implementations. Dependency declarations remain in
 
 ## Public evaluation
 
-The optimized configuration was evaluated on all 40 public cases on 26 November
-2026. Each case counts as completed only when it receives full binary credit.
+The preceding configuration, commit `ef1456c`, was evaluated on all 40 public
+cases on 26 November 2026. The execution-control changes described above have
+not been rerun on the full public set, so these scores do not measure the current
+revision. Each case counts as completed only when it receives full binary credit.
 
 | Benchmark | Before | After |
 | --- | ---: | ---: |
@@ -102,6 +117,17 @@ Across all benchmarks, including the automatic retry, model calls increased from
 reasoning and verification increased the cost of the complete evaluation.
 Exact shopping search still depends on correct interpretation of the request;
 complex coupons, file counting, and multi-step policy/SQL tasks remain limitations.
+
+The current execution controls pass 228 unit/regression tests. Replaying the
+previous MCP operation-result envelopes detects all 13 plain-text errors missed
+by the preceding error detector. These checks validate execution behavior, not
+benchmark completion rates.
+
+Two independent integration checks also passed using the actual course model
+client: a synthetic SQLite update with an error injected after commit, and a
+recursive file summary with unrelated fields and source files preserved. They
+used 9 and 11 model calls respectively. These small checks do not substitute for
+the official PostgreSQL environment or the full public evaluation.
 
 The completed implementation makes LLM calls in official runs. Offline smoke
 checks validate the interface only and do not demonstrate task completion.
