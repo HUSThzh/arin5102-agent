@@ -26,6 +26,8 @@ The implementation is split across these files:
 | --- | --- |
 | `src/course_agent/student_agent.py` | Dispatches requests to the three benchmark solvers and stores case state. |
 | `src/course_agent/student_tools/engine.py` | Manages history, context and time budgets, validates tool arguments, and dispatches calls within the per-turn limits. |
+| `src/course_agent/student_tools/shopping.py` | Translates shopping requests into constraints, checks the observed catalog, and searches exact price combinations for levels 1 and 2. |
+| `src/course_agent/student_tools/bulk_data.py` | Maps task-supplied tables into bounded native SQL import calls and a count check. |
 | `src/course_agent/student_tools/prompts.py` | Defines the filesystem/SQL, airline, and shopping strategies. |
 | `src/course_agent/student_tools/llm_options.py` | Sets reasoning effort while retaining the course client's authentication, limits, and usage logging. |
 
@@ -34,6 +36,17 @@ customer's conversation across turns. The MCP solver inspects the supplied
 filesystem or database before making changes. The shopping solver combines the
 original `request.observation["query"]`, the level-specific `domain_policy`, and
 the shopper's profile, and requires a successful cart read before finishing.
+For levels 1 and 2 without coupons, the model translates the request into item
+conditions. Python then filters products obtained through the environment tools,
+checks delivery where needed, and searches price combinations in integer cents,
+including shared stock and both budget bounds. Unsupported constraints fall back
+to the general tool-using agent. Level 3 uses the general agent for coupon planning.
+
+For task-supplied Markdown tables, the SQL helper preserves cell text and maps all
+rows to the inspected destination schema. It returns ordinary `execute_sql`
+calls in bounded batches followed by a count query. Tool errors cancel the
+remaining batch queue. Other MCP tasks use model decisions and a final completion
+audit; tasks that prohibit Python processing do not use the table helper.
 
 Concrete tool calls can be queued across turns when their arguments are already
 known. A tool error or an intervening customer message cancels that queue so the
@@ -41,7 +54,9 @@ model can reconsider the plan. Only dispatched actions are recorded as actions
 in the agent's history.
 
 All agent model calls use HKUST `gpt-5-mini` through `CourseLLMClient`.
-Reasoning effort is `low` for airline and MCP tasks and `medium` for shopping.
+Airline and structured shopping extraction use `low` reasoning effort. General
+MCP and shopping decisions start at `medium`, then use `low` after an invalid or
+empty response or when time is short. All calls retain the 4,096-token output cap.
 The implementation adds no Python dependencies to the original package.
 
 ## Interface compatibility
@@ -63,20 +78,30 @@ retain the course implementations. Dependency declarations remain in
 
 ## Public evaluation
 
-The final configuration was evaluated on all 40 public cases on 26 November 2026.
-Each case counts as completed only when it receives full binary credit.
+The optimized configuration was evaluated on all 40 public cases on 26 November
+2026. Each case counts as completed only when it receives full binary credit.
 
-| Benchmark | Completed | Public cases |
+| Benchmark | Before | After |
 | --- | ---: | ---: |
-| MCPMark | 5 | 16 |
-| tau2 Airline | 9 | 12 |
-| DeepPlanning Shopping | 5 | 12 |
+| MCPMark | 5/16 | 6/16 |
+| tau2 Airline | 9/12 | 9/12 |
+| DeepPlanning Shopping | 5/12 | 8/12 |
 
-The total is 19/40, corresponding to 70.46 under the course's baseline-adjusted
-formula. These are public development results, not hidden-test grades. The
-results include failures; they are not a selection of the best attempt for each
-case. Complex file/SQL requirements and shopping price/coupon optimization
-remain limitations.
+The total changed from 19/40 to 23/40. Under the course's
+baseline-adjusted formula, the reference score changed from
+70.46 to 75.51. These are public development results, not hidden-test
+grades. Results come from complete designated evaluation batches, including
+failures, rather than selecting the best run of each case. The official runner's
+automatic retry for runtime errors remains enabled; the latest attempt is used.
+
+Seven previously failed cases passed, while three previously successful cases
+failed in this evaluation, for a net gain of four.
+Shopping model calls fell from 147 to 58 in the complete 12-case evaluation.
+Across all benchmarks, including the automatic retry, model calls increased from
+411 to 487 and reported token usage rose from 4.51M to 6.04M. More extensive MCP
+reasoning and verification increased the cost of the complete evaluation.
+Exact shopping search still depends on correct interpretation of the request;
+complex coupons, file counting, and multi-step policy/SQL tasks remain limitations.
 
 The completed implementation makes LLM calls in official runs. Offline smoke
 checks validate the interface only and do not demonstrate task completion.
@@ -524,7 +549,10 @@ uv run --locked pytest -q -rs
 The tests cover the course interfaces and the agent implementation. They do
 not require API credentials or hidden cases. `tests/test_agent_strategy.py`
 covers state isolation, tool-call validation, queued actions, time limits, and
-cart verification.
+cart verification. `tests/test_shopping_planner.py` checks strict conditions,
+profile defaults, shared stock, budget bounds, and agreement with exhaustive
+search on small catalogs. `tests/test_bulk_data.py` checks full source coverage,
+SQL quoting, schema prerequisites, batch limits, and cancellation after errors.
 
 A small number of tests also check locally installed benchmark environments.
 If a required benchmark environment is not installed, pytest reports that test

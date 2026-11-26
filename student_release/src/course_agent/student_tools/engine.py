@@ -132,12 +132,27 @@ def observation_message(request: AgentRequest, state: dict[str, Any]) -> str:
         results = obs.get("tool_results", [])
         seen = state.get("results_seen", 0)
         obs["tool_results"] = results[seen:] if len(results) >= seen else results
+        if request.benchmark == "mcpmark":
+            # MCP repeats the same payload under content and structuredContent.
+            # Keep the text and error flag once, without changing its contents.
+            obs["tool_results"] = [compact_mcp_result(r) for r in obs["tool_results"]]
         state["results_seen"] = len(results)
         if request.step:
             # Initial task remains in the first message; avoid repeating it.
             for k in ("query", "task", "task_description", "description", "instruction"):
                 obs.pop(k, None)
     return dumps({"step": request.step, "observation": obs})
+
+
+def compact_mcp_result(result: dict[str, Any]) -> dict[str, Any]:
+    payload = result.get("result")
+    if not isinstance(payload, dict) or not isinstance(payload.get("content"), list):
+        return result
+    content = payload["content"]
+    if not content or not all(isinstance(x, dict) and x.get("type") == "text" for x in content):
+        return result
+    return {**result, "result": {"isError": payload.get("isError", False),
+                                "text": "\n".join(x.get("text", "") for x in content)}}
 
 
 def has_error(value: Any) -> bool:
@@ -182,7 +197,7 @@ def fit_messages(system: str, history: list[dict[str, str]], tools: list[dict[st
     budget = max_tokens * 4 - len(dumps(tools)) - len(dumps(system)) - 4096
     if budget < 4000:
         raise ValueError("Task policy and tool schemas leave insufficient model context")
-    first = {**history[0], "content": clip(history[0]["content"], min(32000, budget // 3))}
+    first = {**history[0], "content": clip(history[0]["content"], budget // 2)}
     remaining = budget - len(dumps(first))
     recent = []
     for message in reversed(history[1:]):
@@ -229,6 +244,20 @@ def solve(agent: Any, request: AgentRequest) -> AgentResponse:
         state["last_calls"][-1]["tool_name"] == "get_cart_info")
     tools = normalize_tools(request.tools)
     names = {tool["function"]["name"] for tool in tools}
+    import_available = False
+    if request.benchmark == "mcpmark" and "execute_sql" in names:
+        from course_agent.student_tools.bulk_data import NAME, TOOL, observe_tables, prepare_import
+        task_tables = observe_tables(request, state, [r for r in new_results if not has_error(r)])
+        import_available = bool(task_tables) and not state.get("manual_insert_seen") and not state.get("bulk_import_started")
+        if import_available:
+            tools.append(TOOL)
+    if "level" in request.observation:
+        state["level"] = request.observation["level"]
+    if request.benchmark == "deepplanning" and state.get("level") in (1, 2):
+        from course_agent.student_tools.shopping import shopping_step
+        action = shopping_step(agent, request, state, new_results)
+        if action is not None:
+            return action
     if request.benchmark == "deepplanning" and request.step == 0 and {"get_user_info", "sort_products"} <= names:
         # Establish the profile and a global price ordering before model planning.
         # This avoids treating a semantic search's top-k results as the full catalog.
@@ -254,15 +283,27 @@ def solve(agent: Any, request: AgentRequest) -> AgentResponse:
     system = (COMMON + "\n" + STRATEGIES[request.benchmark] + "\nDOMAIN POLICY:\n" + state["policy"]
               + "\nExecution limits: " + dumps(request.limits)
               + f"\nCurrent step: {request.step}; elapsed agent time: {elapsed:.0f}s; remaining time: {max(0, deadline-elapsed):.0f}s."
-              + "\nAim to complete within about 15 model calls. Batch independent reads when policy allows."
+              + ("\nAim to complete within about 15 model calls. Batch independent reads when policy allows."
+                 if request.benchmark == "tau2_airline" else
+                 "\nUse the available time to finish every requirement. Batch independent reads when policy allows.")
               + "\nPrefer concise tool calls over long explanations. Reserve time to verify and finish.")
 
-    for attempt in range(2):
+    if import_available:
+        system += "\nTask table inventory: " + dumps([
+            {"index": i, "headers": t["headers"], "row_count": len(t["rows"])}
+            for i, t in enumerate(task_tables)])
+        system += ("\nFor an explicitly requested bulk import, inspect the destination schema, then use "
+                   "prepare_task_table_import as your only call to map the full supplied table. "
+                   "It dispatches native SQL batches through the ordinary tools; do not retype source rows. "
+                   "Verify the final imported count against the source row count.")
+
+    for attempt in range(3):
         client = agent.llm_client
         if isinstance(client, EfficientCourseLLMClient):
             # Shopping combines eligibility, optimization and coupon arithmetic;
             # give it more reasoning while keeping the same course output cap.
-            client.reasoning_effort = "medium" if request.benchmark == "deepplanning" else "low"
+            client.reasoning_effort = ("low" if attempt or deadline - (time.monotonic() - state["started"]) < 80 else
+                "medium" if request.benchmark in {"deepplanning", "mcpmark"} else "low")
         messages = fit_messages(system, history, tools, int(request.limits.get("model_input_tokens", 64000)))
         # Tighten (never expand) the runner's limit as the wall-clock deadline nears.
         remaining = max(1, int(deadline - (time.monotonic() - state["started"]) - 20))
@@ -277,6 +318,30 @@ def solve(agent: Any, request: AgentRequest) -> AgentResponse:
                     "Time budget exhausted. Refer to the confirmed tool results for the completed operations; remaining requirements are unverified.")
             raise
         if result.tool_calls:
+            if import_available and any(c.name == NAME for c in result.tool_calls):
+                try:
+                    if len(result.tool_calls) != 1:
+                        raise ValueError("Use the import helper alone, after inspecting the destination")
+                    arguments = result.tool_calls[0].arguments
+                    error = argument_error(arguments, TOOL["function"]["parameters"])
+                    if error:
+                        raise ValueError(error)
+                    proposed = prepare_import(task_tables, arguments, state["inspected_tables"])
+                    # Keep the whole generated sequence; an interrupted or failed batch
+                    # invalidates the queue through the same feedback check as any plan.
+                    calls, error = safe_calls(request, proposed)
+                    if error or not calls:
+                        raise ValueError(error or "No native SQL tool call available")
+                    state["bulk_import_started"] = True
+                    state["pending"] = [{"tool_name": c.name, "tool_arguments": c.arguments}
+                                        for c in proposed[len(calls):]]
+                    history.append({"role": "user", "content":
+                        "Prepared import of " + str(len(task_tables[arguments["source_table_index"]]["rows"]))
+                        + " source rows. Check the final verification count after all batches complete."})
+                    return dispatch(request, state, calls)
+                except (ValueError, KeyError, TypeError) as exc:
+                    history.append({"role": "user", "content": "No import executed: " + str(exc)})
+                    continue
             calls, error = safe_calls(request, result.tool_calls)
             if calls:
                 if request.benchmark == "deepplanning" and calls[0]["tool_name"] == "submit_plan" and (
@@ -285,11 +350,24 @@ def solve(agent: Any, request: AgentRequest) -> AgentResponse:
                     return dispatch(request, state, [{"tool_name": "get_cart_info", "tool_arguments": {}}])
                 state["pending"] = deferred_calls(request, result.tool_calls[len(calls):])
                 return dispatch(request, state, calls)
-            history.append({"role": "user", "content": "No action executed. Correct your call: " + error})
+            history.append({"role": "user", "content": "No action executed. Correct your call: " + error
+                + " Return ONE small tool call. Split long writes into bounded chunks; do not output a large batch."})
             continue
         content = result.content.strip()
         if not content:
-            history.append({"role": "user", "content": "Your response was empty. Make the next concrete tool call or give the verified final result."})
+            history.append({"role": "user", "content": "Your response was empty, possibly because reasoning exhausted the output limit. Return ONE concise tool call, with no long plan. Do not restart exploration."})
+            continue
+        if request.benchmark == "mcpmark" and not state.get("completion_reviewed") and remaining > 45:
+            state["completion_reviewed"] = True
+            history.append({"role": "assistant", "content": "Proposed completion: " + content})
+            history.append({"role": "user", "content":
+                "Audit the proposed completion against every condition in the original task. "
+                "A successful write or rereading your own output does not prove correctness. "
+                "Check full input coverage, exact quantities, boundaries, and actual data. "
+                "For migrations compare all source records with inserted records; for SQL verify query semantics and row counts; "
+                "for file reports verify every source was covered and calculations are supported. "
+                "If anything is missing or uncertain, use the available tools to check and fix it now. "
+                "Only finish when the observations support the result; otherwise explicitly describe what is unverified."})
             continue
         if request.benchmark == "deepplanning" and "get_cart_info" in agent._tool_names(request):
             if not cart_verified:

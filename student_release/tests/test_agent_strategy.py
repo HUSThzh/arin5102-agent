@@ -201,3 +201,33 @@ def test_submit_plan_cannot_skip_cart_verification_or_finish_after_failed_read()
     success = {"tool_name": "get_cart_info", "ok": True, "result": {"total": 10}}
     assert agent.respond(request("deepplanning", step=2, tools=tools,
         observation={"tool_results": [failed, success]})).tool_name == "submit_plan"
+
+
+def test_empty_model_outputs_recover_with_small_action_instead_of_premature_final():
+    llm = ScriptedLLM(LLMResult('', []), LLMResult('', []), LLMResult('', [LLMToolCall('read_file', {})]))
+    response = StudentAgent(llm).respond(request(tools=[tool('read_file')]))
+    assert response.tool_name == 'read_file'
+    assert len(llm.messages) == 3
+
+
+def test_mcp_completion_audit_can_request_missing_verification():
+    llm = ScriptedLLM(LLMResult('All rows migrated.', []), LLMResult('', [LLMToolCall('execute_sql', {'sql': 'SELECT COUNT(*) FROM target'})]))
+    response = StudentAgent(llm).respond(request(tools=[tool('execute_sql')]))
+    assert response.tool_name == 'execute_sql'
+    assert 'all source records' in str(llm.messages[-1])
+
+
+def test_long_original_task_is_not_cut_at_32000_characters():
+    task = 'BEGIN' + 'x' * 40000 + 'MIDDLE_RECORD' + 'y' * 15000 + 'END'
+    messages = fit_messages('Policy', [{'role': 'user', 'content': task}], [], 64000)
+    assert messages[1]['content'] == task
+
+
+def test_mcp_payload_compaction_preserves_text_once_and_error_status():
+    from course_agent.student_tools.engine import compact_mcp_result
+    payload = {'tool_name': 'read_file', 'ok': True, 'result': {
+        'isError': True, 'content': [{'type': 'text', 'text': 'Unique payload'}],
+        'structuredContent': {'content': 'Unique payload'}}}
+    compact = compact_mcp_result(payload)
+    assert str(compact).count('Unique payload') == 1
+    assert compact['result']['isError'] is True
